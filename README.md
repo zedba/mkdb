@@ -53,15 +53,19 @@ clean:
 
 ```
 $ make -pRrq 2>/dev/null | mkdb -a | grep -v '<' | column -t
-pattern   %.o            Makefile:8
 phony     all            -
-phony     clean          Makefile:10
-scoped    prog:CFLAGS    Makefile:4
 target    .PHONY         -
-target    prog           Makefile:6
 variable  CC             Makefile:1
 variable  MAKEFILE_LIST  Makefile:1
+scoped    prog:CFLAGS    Makefile:4
+target    prog           Makefile:6
+pattern   %.o            Makefile:8
+phony     clean          Makefile:10
 ```
+
+Rows are sorted by location (file name, then line number), then by kind and
+name. Rows without a location (`-`) come first; built-in, environment, and other
+non-file origins (`<...>`) come last.
 
 | Kind       | Flag | Meaning                                              |
 |------------|------|------------------------------------------------------|

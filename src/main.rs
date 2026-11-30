@@ -100,7 +100,7 @@ fn section_kind(line: &str) -> Option<Option<&'static str>> {
     })
 }
 
-/// Parses `'FILE', line N` into `FILE:N`.
+/// Parses `'FILE', line N` into `(FILE, N)`.
 fn location(s: &str) -> Option<(String, Option<u32>)> {
     let (file, n) = s.strip_prefix('\'')?.rsplit_once("', line ")?;
     if let Ok(ln) = str::parse::<u32>(n) {
@@ -290,12 +290,16 @@ fn main() -> io::Result<()> {
             "pattern" => args.patterns,
             _ => args.files,
         })
-        .map(|(k, n, loc, ln)| (k, strip_curdir(&n), strip_curdir(&loc), ln))
+        .map(|(k, n, loc, ln)| {
+            let loc = strip_curdir(&loc);
+            // Fields are in sort order; `<origin>` locations go last.
+            (loc.starts_with('<'), loc, ln, k, strip_curdir(&n))
+        })
         .collect();
-    rows.sort_by_key(|e| (e.2.starts_with("<"), e.2.clone(), e.3, e.0, e.1.clone()));
-    let w0 = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
-    let w1 = rows.iter().map(|r| r.1.chars().count()).max().unwrap_or(0);
-    for (kind, name, loc, ln) in rows {
+    rows.sort();
+    let w0 = rows.iter().map(|r| r.3.chars().count()).max().unwrap_or(0);
+    let w1 = rows.iter().map(|r| r.4.chars().count()).max().unwrap_or(0);
+    for (_, loc, ln, kind, name) in rows {
         let s = if let Some(l) = ln {
             format!("{kind:<w0$}  {name:<w1$}  {loc}:{l}")
         } else {
