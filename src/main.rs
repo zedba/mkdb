@@ -101,13 +101,17 @@ fn section_kind(line: &str) -> Option<Option<&'static str>> {
 }
 
 /// Parses `'FILE', line N` into `FILE:N`.
-fn location(s: &str) -> Option<String> {
+fn location(s: &str) -> Option<(String, Option<u32>)> {
     let (file, n) = s.strip_prefix('\'')?.rsplit_once("', line ")?;
-    Some(format!("{file}:{n}"))
+    if let Ok(ln) = str::parse::<u32>(n) {
+        Some((file.to_owned(), Some(ln)))
+    } else {
+        None
+    }
 }
 
 /// Parses `# ORIGIN [private]`, optionally followed by `(from 'FILE', line N)`.
-fn origin(line: &str) -> Option<String> {
+fn origin(line: &str) -> Option<(String, Option<u32>)> {
     let rest = line.strip_prefix("# ")?;
     let (name, from) = match rest.split_once(" (from ") {
         Some((name, from)) => (name, Some(from)),
@@ -119,14 +123,14 @@ fn origin(line: &str) -> Option<String> {
     }
     match from {
         Some(from) => location(from.strip_suffix(')')?),
-        None => Some(format!(
-            "<{}>",
-            name.replace("'override' directive", "override")
+        None => Some((
+            format!("<{}>", name.replace("'override' directive", "override")),
+            None,
         )),
     }
 }
 
-fn recipe(line: &str) -> Option<String> {
+fn recipe(line: &str) -> Option<(String, Option<u32>)> {
     location(
         line.strip_prefix("#  recipe to execute (from ")?
             .strip_suffix("):")?,
@@ -170,11 +174,11 @@ fn main() -> io::Result<()> {
     }
     let input = String::from_utf8_lossy(&input);
 
-    let mut rows: Vec<(&str, String, String)> = Vec::new();
+    let mut rows: Vec<(&str, String, String, Option<u32>)> = Vec::new();
     let mut deps: HashMap<&str, Vec<&str>> = HashMap::new(); // prerequisites, in order
     let mut phonies = HashSet::new();
     let mut section = None; // current section kind, or None outside them
-    let mut origin_loc: Option<String> = None; // origin comment on the previous line
+    let mut origin_loc: Option<(String, Option<u32>)> = None; // origin comment on the previous line
     let mut scope = ""; // pattern of the current pattern-specific block
     let mut target: Option<&str> = None; // target awaiting its recipe location
     let mut skip = false; // current entry is "# Not a target:"
@@ -194,11 +198,11 @@ fn main() -> io::Result<()> {
         let Some(sec) = section else { continue };
         let prev = origin_loc.take();
         let kind = if phony { "phony" } else { sec };
-        if let Some(loc) = origin(line) {
-            origin_loc = Some(loc);
-        } else if let Some(loc) = recipe(line) {
+        if let Some((loc, ln)) = origin(line) {
+            origin_loc = Some((loc, ln));
+        } else if let Some((loc, ln)) = recipe(line) {
             if let Some(t) = target.take().filter(|_| !skip) {
-                rows.push((kind, t.to_string(), loc));
+                rows.push((kind, t.to_string(), loc, ln));
             }
         } else if line == "# Not a target:" {
             skip = true;
@@ -207,20 +211,20 @@ fn main() -> io::Result<()> {
             phonies.extend(target);
         } else if line.is_empty() {
             if let Some(t) = target.take().filter(|_| !skip) {
-                rows.push((kind, t.to_string(), "-".to_string()));
+                rows.push((kind, t.to_string(), "-".to_string(), None));
             }
             (skip, phony) = (false, false);
         } else if sec == "variable" {
-            if let Some(loc) = prev {
-                rows.push(("variable", varname(line).to_string(), loc));
+            if let Some((loc, ln)) = prev {
+                rows.push(("variable", varname(line).to_string(), loc, ln));
                 if let Some(dir) = line.strip_prefix("CURDIR := ") {
                     curdir = format!("{dir}/");
                 }
             }
         } else if sec == "pattern-var" {
             match (prev, line.strip_prefix("# ")) {
-                (Some(loc), Some(def)) => {
-                    rows.push(("scoped", format!("{scope}:{}", varname(def)), loc))
+                (Some((loc, ln)), Some(def)) => {
+                    rows.push(("scoped", format!("{scope}:{}", varname(def)), loc, ln))
                 }
                 _ => {
                     if let Some(s) = line.strip_suffix(" :") {
@@ -231,7 +235,9 @@ fn main() -> io::Result<()> {
         } else if !line.starts_with('#') {
             let (name, rest) = line.split_once(':').unwrap_or((line, ""));
             match prev {
-                Some(loc) => rows.push(("scoped", format!("{name}:{}", varname(rest)), loc)),
+                Some((loc, ln)) => {
+                    rows.push(("scoped", format!("{name}:{}", varname(rest)), loc, ln))
+                }
                 None => {
                     target = Some(name);
                     // Double-colon rules add entries; implicit search can repeat names.
@@ -274,24 +280,30 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
-    let strip = |s: &str| rel(s, &curdir).to_string();
+    let strip_curdir = |s: &str| rel(s, &curdir).to_string();
     let mut rows: Vec<_> = rows
         .into_iter()
-        .filter(|(k, _, _)| match *k {
+        .filter(|(k, _, _, _)| match *k {
             "variable" => args.variables,
             "scoped" => args.scoped,
             "phony" => args.phony,
             "pattern" => args.patterns,
             _ => args.files,
         })
-        .map(|(k, n, loc)| (k, strip(&n), strip(&loc)))
+        .map(|(k, n, loc, ln)| (k, strip_curdir(&n), strip_curdir(&loc), ln))
         .collect();
-    rows.sort();
+    rows.sort_by_key(|e| (e.2.clone(), e.3, e.0, e.1.clone()));
     let w0 = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
     let w1 = rows.iter().map(|r| r.1.chars().count()).max().unwrap_or(0);
-    for (kind, name, loc) in rows {
+    for (kind, name, loc, ln) in rows {
+        let s = if let Some(l) = ln {
+            format!("{kind:<w0$}  {name:<w1$}  {loc}:{l}")
+        } else {
+            format!("{kind:<w0$}  {name:<w1$}  {loc}")
+        };
+
         // A closed pipe (e.g. `| head`) is a normal way to stop.
-        if writeln!(out, "{kind:<w0$}  {name:<w1$}  {loc}").is_err() {
+        if writeln!(out, "{s}").is_err() {
             return Ok(());
         }
     }
