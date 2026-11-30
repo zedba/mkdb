@@ -292,7 +292,7 @@ fn main() -> io::Result<()> {
         })
         .map(|(k, n, loc, ln)| (k, strip_curdir(&n), strip_curdir(&loc), ln))
         .collect();
-    rows.sort_by_key(|e| (e.2.clone(), e.3, e.0, e.1.clone()));
+    rows.sort_by_key(|e| (e.2.starts_with("<"), e.2.clone(), e.3, e.0, e.1.clone()));
     let w0 = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
     let w1 = rows.iter().map(|r| r.1.chars().count()).max().unwrap_or(0);
     for (kind, name, loc, ln) in rows {
